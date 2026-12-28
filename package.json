@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-delete",
-  "version": "0.1.0",
-  "description": "DSH sidebar session deletion & bulk archive: adds delete-session to session row menus and archive-all/delete-all to workspace row menus",
+  "version": "0.1.3",
+  "description": "DeepSeek Harness 0.4 session deletion using native context menus and workspaceRegistry",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -14,7 +14,12 @@
       "patch": "./cordis.patch.yml"
     },
     "client": {
-      "platform": "web"
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
     }
   },
   "files": [

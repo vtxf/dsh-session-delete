@@ -1,21 +1,3 @@
-/**
- * dsh-session-delete — 工作区侧栏「删除会话 / 归档全部会话 / 删除全部会话」（Host 半）
- *
- * 能力：
- *   - 在 ctx.webServer 注册 POST /dsh-session-delete/{delete,delete-all,archive-all}
- *     路由，浏览器同源 fetch 调用（客户端半见 client.js）；
- *   - 删除 = 受限沙箱内移除会话日志目录（workspace-write，root 限定该会话所属
- *     项目目录），成功后才归档隐藏 + 从工作区账目 detach（先文件后簿记，
- *     失败时行保持可见、错误直达对话框）；
- *   - 活跃（本进程内 live）会话拒绝删除，防止误删运行中/已打开会话。
- *
- * 挂载（profile 的 cordis.patch.yml）：
- *   - insert:
- *       - id: dsh-session-delete
- *         name: dsh-session-delete
- *
- * 依赖服务（inject）：webServer、shell、sessionPersistence、workspaceRegistry、sessions。
- */
 const MODULE = '[dsh-session-delete]';
 
 function log(...args) {
@@ -33,32 +15,15 @@ function textOf(v) {
   }
 }
 
-function dirname(p) {
-  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
-  return i <= 0 ? '' : p.slice(0, i);
-}
-
-/** POSIX 单引号转义：bash 双引号内特殊字符（$ ` \ !）在此全部保持字面量。 */
-function shSingle(s) {
-  return "'" + String(s).replace(/'/g, "'\\''") + "'";
-}
-
-/**
- * 按路径分隔符分派删除命令：/-路径走 POSIX bash rm，\-路径走 pwsh
- * Remove-Item（win32 部署组合的是 pwsh 执行器）。
- */
-function removalCommand(dir, isWin) {
-  if (isWin) {
-    const lit = "'" + String(dir).replace(/'/g, "''") + "'";
-    return 'Remove-Item -LiteralPath ' + lit + ' -Recurse -Force -ErrorAction Stop';
-  }
-  return 'rm -rf -- ' + shSingle(dir);
-}
-
 /** 收集并解析 JSON 请求体；空体返回 {}，非法 JSON 返回 null。 */
 async function readJsonBody(req) {
   const chunks = [];
-  for await (const c of req) chunks.push(c);
+  let bytes = 0;
+  for await (const c of req) {
+    bytes += c.length;
+    if (bytes > 16384) return null;
+    chunks.push(c);
+  }
   if (chunks.length === 0) return {};
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -76,87 +41,33 @@ function sendJson(res, status, value) {
   res.end(body);
 }
 
-/**
- * 删除一个会话：live 拒绝 → 定位日志 → 沙箱 rm 目录 → 归档 + detach 簿记。
- * 结果写入 report（deleted/live/missing/failed 四类）。
- */
-async function deleteOne(deps, id, report) {
-  if (deps.sessions.get(id) !== undefined) {
+
+async function deleteOne(deps, id, report, bulk = false) {
+  if (bulk && deps.sessions.get(id) !== undefined) {
     report.live.push(id);
     return;
   }
-  let header;
   try {
-    const headers = await deps.persistence.list();
-    header = Array.isArray(headers) ? headers.find((h) => h && h.id === id) : undefined;
-  } catch (e) {
-    report.failed.push({ id, code: 'list-failed', detail: textOf(e && e.message) });
-    return;
+    await deps.registry.deleteSession(id);
+    report.deleted.push(id);
+  } catch (error) {
+    if (error.name === 'WorkspaceUnknownSessionError') report.missing.push(id);
+    else if (error.name === 'SessionAlreadyOwnedError') report.live.push(id);
+    else report.failed.push({ id, code: 'run-error', detail: textOf(error.message) });
   }
-  if (header === undefined) {
-    report.missing.push(id);
-    return;
-  }
-  let loc;
-  try {
-    loc = deps.persistence.locate(header);
-  } catch {
-    loc = undefined;
-  }
-  if (loc === undefined || typeof loc.path !== 'string' || loc.path === '') {
-    report.failed.push({ id, code: 'no-location' });
-    return;
-  }
-  const dir = dirname(loc.path);
-  const parent = dirname(dir);
-  if (dir === '' || parent === '') {
-    report.failed.push({ id, code: 'bad-path' });
-    return;
-  }
-  /* 1) 先删文件：受限沙箱（root=该项目目录）。失败则无任何状态变化。 */
-  let res;
-  try {
-    const spec = await deps.shell.resolve({
-      command: removalCommand(dir, loc.path.indexOf('\\') !== -1),
-      timeoutMs: 30_000,
-      sandboxPolicy: { mode: 'workspace-write', workspaceRoot: parent },
-    });
-    res = await deps.shell.run(spec);
-  } catch (e) {
-    report.failed.push({ id, code: 'run-error', detail: textOf(e && e.message) });
-    return;
-  }
-  const denied = res.sandbox !== undefined && res.sandbox.denied === true;
-  if (res.exitCode !== 0) {
-    report.failed.push({ id, code: denied ? 'sandbox-denied' : 'rm-failed', detail: textOf(res.stderr) });
-    return;
-  }
-  /* 2) 文件已删，做簿记：归档隐藏 + 工作区账目 detach。失败仅影响显示。 */
-  try {
-    await deps.registry.archiveSession(id);
-  } catch {
-    /* 已归档或竞态：忽略 */
-  }
-  try {
-    for (const w of deps.registry.list()) {
-      if (w.sessionIds.includes(id)) {
-        await w.detachSession(id);
-        break;
-      }
-    }
-  } catch {
-    /* 下次重启自愈 */
-  }
-  report.deleted.push(id);
 }
 
 export default {
   name: 'dsh-session-delete',
-  inject: ['webServer', 'shell', 'sessionPersistence', 'workspaceRegistry', 'sessions'],
+  inject: ['webServer', 'workspaceRegistry', 'sessions'],
   apply(ctx) {
+    // Cold sessions never emit session/disposed. Notify every connected list
+    // only for IDs the registry has confirmed gone, including partial deletions.
+    ctx.on('workspace/session-deleted', ({ sessionIds }) => {
+      for (const id of sessionIds) ctx.emit('api-session/removed', id);
+    });
+
     const deps = {
-      shell: ctx.shell,
-      persistence: ctx.sessionPersistence,
       registry: ctx.workspaceRegistry,
       sessions: ctx.sessions,
     };
@@ -195,7 +106,7 @@ export default {
             return;
           }
           const report = { deleted: [], live: [], missing: [], failed: [] };
-          for (const id of [...w.sessionIds]) await deleteOne(deps, id, report);
+          for (const id of [...w.sessionIds]) await deleteOne(deps, id, report, true);
           sendJson(res, 200, {
             ok: true,
             deleted: report.deleted.length,
@@ -236,7 +147,20 @@ export default {
     ];
 
     for (const r of routes) {
-      ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: r.path, handler: r.handler }));
+      ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: r.path, auth: 'required', handler: async (req, res, peer) => {
+        const site = req.headers['sec-fetch-site'];
+        // Desktop validates dsh-app://app, then strips Origin and Sec-Fetch-Site
+        // before forwarding to its authenticated IPv4 loopback Host.
+        const desktop = site === undefined && req.headers.origin === undefined
+          && req.socket?.remoteAddress === '127.0.0.1';
+        if (peer?.principal?.kind !== 'owner' || req.method !== 'POST'
+          || req.headers['content-type']?.split(';')[0] !== 'application/json'
+          || req.headers['x-dsh-session-delete'] !== '1'
+          || (site !== 'same-origin' && !desktop)) {
+          return sendJson(res, 403, { ok: false, code: 'forbidden' });
+        }
+        return r.handler(req, res);
+      } }));
     }
     log('host ready: POST /dsh-session-delete/{delete,delete-all,archive-all}');
   },

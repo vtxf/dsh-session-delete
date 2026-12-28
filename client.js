@@ -1,18 +1,3 @@
-/**
- * dsh-session-delete — 工作区侧栏「删除会话 / 归档全部会话 / 删除全部会话」（Client 半）
- *
- * 形态：dsh.client web bundle（由 __ModuleLoader__ 按需加载的普通模块，
- * 浏览器全局 fetch/document 可用；无 React 依赖）。
- *
- * 机制：
- *   - document 捕获点击 + React fiber 读取行数据（会话/工作区 id）；
- *   - MutationObserver 监听菜单挂载，克隆现有菜单项 DOM 注入新命令
- *     （danger 样式复用「删除工作区」项，样式与主题自动一致）；
- *   - 操作经同源 fetch POST /dsh-session-delete/{delete,delete-all,archive-all}
- *     调 Host 半（见 index.js）。
- *
- * 注册 id 必须与组合行 name 完全一致：'dsh-session-delete'。
- */
 window.__ModuleLoader__.load({
 	id: "dsh-session-delete",
 	factory: (require) => {
@@ -42,7 +27,7 @@ window.__ModuleLoader__.load({
 
 			/* ---- 语言（跟随 GUI locale；默认中文） ---- */
 			var lang = "zh";
-			var locale = ctx.get("locale");
+			var locale = ctx.locale;
 			try {
 				var snap = locale !== undefined && typeof locale.getLocale === "function" ? locale.getLocale() : undefined;
 				var lid = typeof snap === "string" ? snap : (snap !== null && snap !== undefined && typeof snap.id === "string" ? snap.id : "");
@@ -51,63 +36,72 @@ window.__ModuleLoader__.load({
 
 			var DICT = {
 				zh: {
-					deleteSession: "删除会话", archiveAll: "归档全部会话", deleteAll: "删除全部会话",
+					deleteSession: "删除会话", deleteAll: "删除全部会话",
 					delTitle: "删除会话",
-					delBody: function (t) { return "将永久删除会话“" + t + "”的全部本地记录（含日志文件），不可恢复。"; },
-					archTitle: "归档全部会话",
-					archBody: function (l, n) { return "将归档工作区“" + l + "”下未归档的 " + n + " 个会话。归档的会话不再显示，但记录保留。"; },
-					archBody0: function (l) { return "将归档工作区“" + l + "”下全部未归档的会话。归档的会话不再显示，但记录保留。"; },
+					delBody: function (t) { return "将永久删除会话“" + t + "”及其子代理和旁支对话的本地历史。相关任务会停止，删除后无法恢复。"; },
+
+
+
 					delAllTitle: "删除全部会话",
-					delAllBody: function (l, n) { return "将永久删除工作区“" + l + "”下全部 " + n + " 个会话（含已归档）的本地记录，不可恢复。正在运行的会话将被跳过。"; },
-					delAllBody0: function (l) { return "将永久删除工作区“" + l + "”下全部会话（含已归档）的本地记录，不可恢复。正在运行的会话将被跳过。"; },
+					delAllBody: function (l, n) { return "将永久删除工作区“" + l + "”下全部 " + n + " 个会话（含已归档）的本地记录，不可恢复。跳过已打开的主会话。删除范围包括关联子代理和旁支对话，相关任务会停止。"; },
+					delAllBody0: function (l) { return "将永久删除工作区“" + l + "”下全部会话（含已归档）的本地记录，不可恢复。跳过已打开的主会话。删除范围包括关联子代理和旁支对话，相关任务会停止。"; },
 					cancel: "取消", ok: "好的", busy: "处理中…",
-					errLive: "该会话正在本进程中运行或已被打开，无法删除。请重启 DSH 后再删除。",
+					errLive: "其他进程正在使用该会话，请关闭后重试。",
 					errMissing: "未找到该会话的持久化记录（可能从未写入磁盘）。",
-					errSandbox: "沙箱拒绝了删除操作。",
-					errRm: "删除会话文件失败。",
+
+					errRm: "删除会话失败。",
 					errNetwork: "请求失败（服务不可达）。",
 					errUnknown: "操作失败。",
-					archResult: function (n, f) { return "已归档 " + n + " 个会话。" + (f > 0 ? "失败 " + f + " 个。" : ""); },
+
 					delAllResult: function (d, lv, f) { return "已删除 " + d + " 个" + (lv > 0 ? "，跳过运行中 " + lv + " 个" : "") + (f > 0 ? "，失败 " + f + " 个" : "") + "。"; }
 				},
 				en: {
-					deleteSession: "Delete Session", archiveAll: "Archive All Sessions", deleteAll: "Delete All Sessions",
+					deleteSession: "Delete Session", deleteAll: "Delete All Sessions",
 					delTitle: "Delete session",
-					delBody: function (t) { return "Permanently delete all local records (including the log file) of session “" + t + "”. This cannot be undone."; },
-					archTitle: "Archive all sessions",
-					archBody: function (l, n) { return "Archive " + n + " unarchived sessions in workspace “" + l + "”. Archived sessions are hidden but kept."; },
-					archBody0: function (l) { return "Archive all unarchived sessions in workspace “" + l + "”. Archived sessions are hidden but kept."; },
+					delBody: function (t) { return "Stop related tasks and permanently delete subagent, side conversation and local session history for “" + t + "”. This cannot be undone."; },
+
+
+
 					delAllTitle: "Delete all sessions",
-					delAllBody: function (l, n) { return "Permanently delete all " + n + " sessions (archived included) in workspace “" + l + "”. Running sessions are skipped. This cannot be undone."; },
-					delAllBody0: function (l) { return "Permanently delete all sessions (archived included) in workspace “" + l + "”. Running sessions are skipped. This cannot be undone."; },
+					delAllBody: function (l, n) { return "Permanently delete all " + n + " sessions (archived included) in workspace “" + l + "”. Open roots are skipped. Associated subagents and side conversations will be stopped and deleted. This cannot be undone."; },
+					delAllBody0: function (l) { return "Permanently delete all sessions (archived included) in workspace “" + l + "”. Open roots are skipped. Associated subagents and side conversations will be stopped and deleted. This cannot be undone."; },
 					cancel: "Cancel", ok: "OK", busy: "Working…",
-					errLive: "This session is live in the current process and cannot be deleted. Restart DSH first.",
+					errLive: "Another process holds this session. Close it and retry.",
 					errMissing: "No persisted record found for this session.",
-					errSandbox: "The sandbox denied the deletion.",
+
 					errRm: "Failed to remove session files.",
 					errNetwork: "Request failed (service unreachable).",
 					errUnknown: "Operation failed.",
-					archResult: function (n, f) { return "Archived " + n + " session(s)." + (f > 0 ? " Failed: " + f + "." : ""); },
+
 					delAllResult: function (d, lv, f) { return "Deleted " + d + "." + (lv > 0 ? " Skipped running: " + lv + "." : "") + (f > 0 ? " Failed: " + f + "." : ""); }
 				}
 			};
 			var L = DICT[lang];
-
-			var ICONS = {
-				trash: "M2.5 4.2h11M6.3 2h3.4M4.2 4.2l.6 8.6c0 .7.6 1.2 1.2 1.2h4c.7 0 1.2-.5 1.2-1.2l.6-8.6M6.5 7v4.2M9.5 7v4.2",
-				archive: "M2.2 4.3h11.6M3.2 4.3v7.7c0 .9.7 1.6 1.6 1.6h6.4c.9 0 1.6-.7 1.6-1.6V4.3M6.4 7.8h3.2M2.2 4.3l.9-2.1h9.8l.9 2.1"
-			};
-
-			var pendingRow = null;
 			var openModalClose = null;
+			for (const target of ['session', 'sessionHeader']) {
+				ctx.effect(() => ctx.contextMenus.register({
+					id: 'dsh-session-delete.' + target, target, order: 700,
+					resolve: ({sessionId, displayTitle}) => !sessionId ? [] : [{
+						id: 'delete', label: L.deleteSession, icon: {key: 'workspace.delete'},
+						danger: true, afterContent: true, separatorBefore: target === 'sessionHeader',
+						run: () => confirmDeleteSession({id: sessionId, title: displayTitle || sessionId})
+					}]
+				}), 'Delete session in ' + target);
+			}
+			ctx.effect(() => ctx.contextMenus.register({
+				id: 'dsh-session-delete.workspace', target: 'workspace', order: 290,
+				resolve: ({workspaceId, displayTitle}) => !workspaceId ? [] : [{
+					id: 'deleteAll', label: L.deleteAll, icon: {key: 'workspace.delete'}, danger: true,
+					run: () => confirmDeleteAll({workspaceId, label: displayTitle || workspaceId})
+				}]
+			}), 'Delete workspace sessions');
 
-			/* ---- Host 半通信：同源 fetch ---- */
 			async function callApi(path, body) {
 				var r;
 				try {
 					r = await fetch(path, {
 						method: "POST",
-						headers: { "content-type": "application/json" },
+						headers: { "content-type": "application/json", "x-dsh-session-delete": "1" },
 						body: JSON.stringify(body)
 					});
 				} catch (e) {
@@ -120,146 +114,9 @@ window.__ModuleLoader__.load({
 				}
 			}
 
-			function fiberOf(el) {
-				try {
-					var keys = Object.keys(el);
-					for (var i = 0; i < keys.length; i++) {
-						if (keys[i].indexOf("__reactFiber$") === 0) return el[keys[i]];
-					}
-				} catch (e) {}
-				return null;
-			}
-
-			function rowTarget(rowEl) {
-				var f = fiberOf(rowEl);
-				var guard = 0;
-				while (f !== null && f !== undefined && guard++ < 40) {
-					var p = f.memoizedProps;
-					if (p !== null && p !== undefined && typeof p === "object") {
-						if (p.node !== null && p.node !== undefined && typeof p.node.id === "string" && typeof p.onArchive === "function") {
-							return { kind: "session", id: p.node.id, title: String(p.node.title == null ? "" : p.node.title) };
-						}
-						if (p.group !== null && p.group !== undefined && typeof p.group.key === "string" && typeof p.onCreate === "function" && p.actions !== undefined && p.group.workspaceId !== undefined) {
-							return { kind: "workspace", workspaceId: String(p.group.workspaceId), label: String(p.group.label == null ? "" : p.group.label) };
-						}
-					}
-					f = f.return;
-				}
-				return null;
-			}
-
-			function menuItemsIds(menuEl) {
-				var f = fiberOf(menuEl);
-				var guard = 0;
-				while (f !== null && f !== undefined && guard++ < 30) {
-					var p = f.memoizedProps;
-					if (p !== null && p !== undefined && Array.isArray(p.items)) {
-						var ids = [];
-						for (var i = 0; i < p.items.length; i++) ids.push(p.items[i] === null || p.items[i] === undefined ? "" : String(p.items[i].id));
-						return ids;
-					}
-					f = f.return;
-				}
-				return null;
-			}
-
-			function makeIcon(d) {
-				var NS = "http://www.w3.org/2000/svg";
-				var svg = document.createElementNS(NS, "svg");
-				svg.setAttribute("viewBox", "0 0 16 16");
-				svg.setAttribute("width", "16");
-				svg.setAttribute("height", "16");
-				var path = document.createElementNS(NS, "path");
-				path.setAttribute("d", d);
-				path.setAttribute("fill", "none");
-				path.setAttribute("stroke", "currentColor");
-				path.setAttribute("stroke-width", "1.3");
-				path.setAttribute("stroke-linecap", "round");
-				path.setAttribute("stroke-linejoin", "round");
-				svg.appendChild(path);
-				return svg;
-			}
-
-			function closeOpenMenu() {
-				try {
-					document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-				} catch (e) {}
-			}
-
-			function addItem(viewport, template, dangerTemplate, label, iconD, danger, handler) {
-				var wrap = template.cloneNode(true);
-				wrap.removeAttribute("id");
-				var btn = wrap.querySelector("button");
-				if (btn === null) return;
-				if (danger && dangerTemplate !== null && dangerTemplate !== undefined) {
-					var dbtn = dangerTemplate.querySelector("button");
-					if (dbtn !== null) btn.setAttribute("class", dbtn.getAttribute("class") == null ? "" : dbtn.getAttribute("class"));
-				} else if (danger) {
-					btn.style.color = "var(--dsw-alias-state-error-primary)";
-				}
-				var labelSpan = null;
-				var spans = btn.querySelectorAll(":scope > span");
-				for (var i = 0; i < spans.length; i++) {
-					if (spans[i].children.length === 0) labelSpan = spans[i];
-				}
-				if (labelSpan !== null) labelSpan.textContent = label;
-				else btn.appendChild(document.createTextNode(label));
-				var oldSvg = btn.querySelector("svg");
-				var icon = makeIcon(iconD);
-				if (oldSvg !== null) {
-					if (oldSvg.parentNode !== null) oldSvg.parentNode.replaceChild(icon, oldSvg);
-				} else {
-					btn.insertBefore(icon, btn.firstChild);
-				}
-				btn.addEventListener("click", function (e) {
-					e.stopPropagation();
-					e.preventDefault();
-					handler();
-				});
-				viewport.appendChild(wrap);
-			}
-
-			function tryInject(menuEl) {
-				if (menuEl.getAttribute("data-sesdel") !== null) return;
-				var ids = menuItemsIds(menuEl);
-				if (ids === null) return;
-				var isSession = ids.indexOf("archive") !== -1 && ids.indexOf("fork") !== -1;
-				var isWorkspace = ids.indexOf("delete") !== -1 && ids.indexOf("archive") === -1 && ids.indexOf("fork") === -1;
-				if (!isSession && !isWorkspace) return;
-				var row = pendingRow !== null && Date.now() - pendingRow.ts < 2000 ? pendingRow : null;
-				if (row === null) return;
-				if (isSession && row.kind !== "session") return;
-				if (isWorkspace && row.kind !== "workspace") return;
-				var viewport = menuEl.querySelector('div[role="presentation"]');
-				if (viewport === null) return;
-				var wraps = [];
-				for (var i = 0; i < viewport.children.length; i++) {
-					if (viewport.children[i].tagName === "DIV") wraps.push(viewport.children[i]);
-				}
-				if (wraps.length === 0) return;
-				menuEl.setAttribute("data-sesdel", "1");
-				var dangerTemplate = isWorkspace ? wraps[wraps.length - 1] : null;
-				if (isSession) {
-					addItem(viewport, wraps[0], null, L.deleteSession, ICONS.trash, true, function () {
-						closeOpenMenu();
-						confirmDeleteSession(row);
-					});
-				} else {
-					addItem(viewport, wraps[0], dangerTemplate, L.archiveAll, ICONS.archive, false, function () {
-						closeOpenMenu();
-						confirmArchiveAll(row);
-					});
-					addItem(viewport, wraps[0], dangerTemplate, L.deleteAll, ICONS.trash, true, function () {
-						closeOpenMenu();
-						confirmDeleteAll(row);
-					});
-				}
-				console.log("[dsh-session-delete] injected into", isSession ? "session" : "workspace", "menu for", row.id || row.workspaceId);
-			}
-
 			function workspaceCounts(workspaceId) {
 				try {
-					var ws = ctx.get("workspaces");
+					var ws = ctx.workspaces;
 					if (ws === undefined || ws.list === undefined || typeof ws.list.getSnapshot !== "function") return null;
 					var snap = ws.list.getSnapshot();
 					var item = snap !== null && snap !== undefined && Array.isArray(snap.items)
@@ -357,43 +214,28 @@ window.__ModuleLoader__.load({
 				});
 				openModalClose = close;
 				document.body.appendChild(overlay);
-				btnOk.focus();
+				btnCancel.focus();
 			}
 
 			function errorText(res) {
 				if (res === null || res === undefined) return L.errNetwork;
 				if (res.code === "live") return L.errLive;
 				if (res.code === "missing") return L.errMissing;
-				if (res.code === "sandbox-denied") return L.errSandbox + (res.detail ? "\n" + String(res.detail).slice(0, 300) : "");
-				if (res.code === "rm-failed" || res.code === "run-error" || res.code === "list-failed") return L.errRm + (res.detail ? "\n" + String(res.detail).slice(0, 300) : "");
+
+				if (res.code === "run-error") return L.errRm + (res.detail ? "\n" + String(res.detail).slice(0, 300) : "");
 				return L.errUnknown + (res.code ? " (" + String(res.code) + ")" : "");
 			}
 
 			function confirmDeleteSession(row) {
 				openConfirm({
 					title: L.delTitle,
-					body: L.delBody(row.title),
+					body: L.delBody(row.title) + (row.title === row.id ? '' : '\nID: ' + row.id),
 					confirm: L.deleteSession,
 					danger: true,
 					run: async function () {
 						var res = await callApi("/dsh-session-delete/delete", { sessionId: row.id });
 						if (res !== null && res !== undefined && res.ok) return null;
 						return errorText(res);
-					}
-				});
-			}
-
-			function confirmArchiveAll(row) {
-				var c = workspaceCounts(row.workspaceId);
-				openConfirm({
-					title: L.archTitle,
-					body: c === null ? L.archBody0(row.label) : L.archBody(row.label, c.unarchived),
-					confirm: L.archiveAll,
-					danger: false,
-					run: async function () {
-						var res = await callApi("/dsh-session-delete/archive-all", { workspaceId: row.workspaceId });
-						if (res === null || res === undefined || !res.ok) return errorText(res);
-						return { done: L.archResult(res.archived, (res.failed || []).length) };
 					}
 				});
 			}
@@ -413,58 +255,17 @@ window.__ModuleLoader__.load({
 				});
 			}
 
-			var onClick = function (e) {
-				try {
-					var t = e.target;
-					if (t === null || t === undefined || typeof t.closest !== "function") return;
-					var rowEl = t.closest('[role="treeitem"]');
-					if (rowEl === null) return;
-					var target = rowTarget(rowEl);
-					if (target !== null) {
-						pendingRow = {
-							kind: target.kind, id: target.id, workspaceId: target.workspaceId,
-							title: target.title, label: target.label, ts: Date.now()
-						};
-					}
-				} catch (err) {
-					console.error("[dsh-session-delete] click hook", err);
-				}
-			};
-			document.addEventListener("click", onClick, true);
-
-			var observer = new MutationObserver(function (muts) {
-				for (var m = 0; m < muts.length; m++) {
-					var added = muts[m].addedNodes;
-					for (var n = 0; n < added.length; n++) {
-						var node = added[n];
-						if (!(node instanceof Element)) continue;
-						var menus = node.matches('div[role="menu"]')
-							? [node]
-							: (typeof node.querySelectorAll === "function" ? Array.from(node.querySelectorAll('div[role="menu"]')) : []);
-						for (var k = 0; k < menus.length; k++) {
-							try {
-								tryInject(menus[k]);
-							} catch (err) {
-								console.error("[dsh-session-delete] inject", err);
-							}
-						}
-					}
-				}
-			});
-			observer.observe(document.body, { childList: true, subtree: true });
-
 			console.log("[dsh-session-delete] client ready, lang=" + lang);
 
 			ctx.effect(function () {
 				return function () {
-					document.removeEventListener("click", onClick, true);
-					observer.disconnect();
 					if (openModalClose !== null) openModalClose();
 					if (styleTag.parentNode !== null) styleTag.parentNode.removeChild(styleTag);
 				};
 			}, "dsh-session-delete client cleanup");
 		}
 
+		exports.inject = ['contextMenus', 'locale', 'workspaces'];
 		exports.apply = apply;
 		return module.exports;
 	}
